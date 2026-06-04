@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+.github
+docs
+tests
+.claude
+templates
+*.md
+.gitignore
+.nvmrc
+.prettierrc
+.prettierignore
+eslint.config.mjs
+vitest.config.ts
