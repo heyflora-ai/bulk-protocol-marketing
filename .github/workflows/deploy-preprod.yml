@@ -1,0 +1,126 @@
+name: Deploy preprod
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-preprod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_PROJECT_NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
+  GCP_REGION: ${{ vars.GCP_REGION }}
+  AR_REPOSITORY: ${{ vars.AR_REPOSITORY }}
+  IMAGE_NAME: site-template
+
+jobs:
+  deploy:
+    name: Build, push, deploy
+    runs-on: ubuntu-latest
+    environment:
+      name: preprod
+      url: ${{ steps.deploy.outputs.url }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compute image tag
+        id: tag
+        run: |
+          SHORT_SHA=$(git rev-parse --short=12 HEAD)
+          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPOSITORY}/${IMAGE_NAME}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "tag=sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "full=${IMAGE}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+
+      - name: Authenticate to Google Cloud
+        id: auth
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${GCP_REGION}-docker.pkg.dev --quiet
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          tags: |
+            ${{ steps.tag.outputs.image }}:${{ steps.tag.outputs.tag }}
+            ${{ steps.tag.outputs.image }}:preprod-latest
+          build-args: |
+            NEXT_PUBLIC_SITE_URL=${{ vars.NEXT_PUBLIC_SITE_URL || 'https://example.com' }}
+          cache-from: type=registry,ref=${{ steps.tag.outputs.image }}:buildcache-preprod
+          cache-to: type=registry,ref=${{ steps.tag.outputs.image }}:buildcache-preprod,mode=max
+
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ vars.CLOUD_RUN_SERVICE }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ steps.tag.outputs.full }}
+          flags: >-
+            --service-account=run-preprod@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+            --min-instances=1
+            --max-instances=1
+            --memory=512Mi
+            --cpu=1
+            --concurrency=80
+            --timeout=60
+            --allow-unauthenticated
+            --port=8080
+
+      - name: Smoke test
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          echo "Deployed URL: $URL"
+          for i in 1 2 3 4 5; do
+            STATUS=$(curl -s -o /tmp/body -w "%{http_code}" "$URL/")
+            if [ "$STATUS" = "200" ]; then
+              echo "Got 200 on attempt $i"
+              break
+            fi
+            echo "Attempt $i got $STATUS, retrying in 3s..."
+            sleep 3
+            if [ "$i" = "5" ]; then
+              echo "Never got 200"; head -200 /tmp/body || true; exit 1
+            fi
+          done
+          HEADERS=$(curl -sI "$URL/")
+          echo "$HEADERS"
+          echo "$HEADERS" | grep -i '^content-security-policy:' >/dev/null || { echo "missing CSP header"; exit 1; }
+          echo "$HEADERS" | grep -i '^strict-transport-security:' >/dev/null || { echo "missing HSTS header"; exit 1; }
+          echo "Security headers present"
+
+      - name: Summary
+        if: always()
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          IMAGE: ${{ steps.tag.outputs.full }}
+        run: |
+          {
+            echo "## Preprod deployment"
+            echo ""
+            echo "- **URL**: $URL"
+            echo "- **Image**: \`$IMAGE\`"
+            echo "- **Service**: \`${{ vars.CLOUD_RUN_SERVICE }}\`"
+            echo "- **Region**: \`$GCP_REGION\`"
+            echo "- **Commit**: \`${{ github.sha }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
