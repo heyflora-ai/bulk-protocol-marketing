@@ -1,0 +1,146 @@
+name: Deploy prod
+
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 'Preprod image SHA tag to promote (e.g. sha-abc123def456). Leave blank to promote preprod-latest.'
+        required: false
+        default: ''
+
+concurrency:
+  group: deploy-prod
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  GCP_PROJECT_ID: ${{ vars.GCP_PROJECT_ID }}
+  GCP_PROJECT_NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
+  GCP_REGION: ${{ vars.GCP_REGION }}
+  AR_REPOSITORY: ${{ vars.AR_REPOSITORY }}
+  IMAGE_NAME: site-template
+
+jobs:
+  deploy:
+    name: Promote preprod to prod
+    runs-on: ubuntu-latest
+    environment:
+      name: prod
+      url: ${{ steps.deploy.outputs.url }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Authenticate to Google Cloud
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configure Docker for Artifact Registry
+        run: gcloud auth configure-docker ${GCP_REGION}-docker.pkg.dev --quiet
+
+      - name: Resolve source preprod image
+        id: source
+        env:
+          INPUT_SHA: ${{ github.event.inputs.sha }}
+        run: |
+          set -euo pipefail
+          IMAGE="${GCP_REGION}-docker.pkg.dev/${GCP_PROJECT_ID}/${AR_REPOSITORY}/${IMAGE_NAME}"
+          if [ -n "$INPUT_SHA" ]; then
+            SRC_TAG="$INPUT_SHA"
+          else
+            SRC_TAG="preprod-latest"
+          fi
+          SRC_IMAGE="${IMAGE}:${SRC_TAG}"
+          DIGEST=$(gcloud artifacts docker images describe "$SRC_IMAGE" \
+            --format='value(image_summary.digest)')
+          if [ -z "$DIGEST" ]; then
+            echo "Could not resolve digest for $SRC_IMAGE"
+            exit 1
+          fi
+          RESOLVED="${IMAGE}@${DIGEST}"
+          SHORT="${DIGEST#sha256:}"
+          SHORT="${SHORT:0:12}"
+          echo "image=${IMAGE}" >> "$GITHUB_OUTPUT"
+          echo "src_tag=${SRC_TAG}" >> "$GITHUB_OUTPUT"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "resolved=${RESOLVED}" >> "$GITHUB_OUTPUT"
+          echo "prod_tag=prod-${SHORT}" >> "$GITHUB_OUTPUT"
+          echo "full=${IMAGE}:prod-${SHORT}" >> "$GITHUB_OUTPUT"
+
+      - name: Retag image for prod
+        env:
+          SRC: ${{ steps.source.outputs.resolved }}
+          PROD_TAG: ${{ steps.source.outputs.full }}
+          IMAGE: ${{ steps.source.outputs.image }}
+        run: |
+          set -euo pipefail
+          gcloud artifacts docker tags add "$SRC" "$PROD_TAG"
+          gcloud artifacts docker tags add "$SRC" "${IMAGE}:prod-latest"
+
+      - name: Deploy to Cloud Run
+        id: deploy
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ vars.CLOUD_RUN_SERVICE }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ steps.source.outputs.full }}
+          flags: >-
+            --service-account=run-prod@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+            --min-instances=1
+            --max-instances=1
+            --memory=512Mi
+            --cpu=1
+            --concurrency=80
+            --timeout=60
+            --allow-unauthenticated
+            --port=8080
+
+      - name: Smoke test
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+        run: |
+          set -euo pipefail
+          echo "Deployed URL: $URL"
+          for i in 1 2 3 4 5; do
+            STATUS=$(curl -s -o /tmp/body -w "%{http_code}" "$URL/")
+            if [ "$STATUS" = "200" ]; then
+              echo "Got 200 on attempt $i"
+              break
+            fi
+            echo "Attempt $i got $STATUS, retrying in 3s..."
+            sleep 3
+            if [ "$i" = "5" ]; then
+              echo "Never got 200"; head -200 /tmp/body || true; exit 1
+            fi
+          done
+          HEADERS=$(curl -sI "$URL/")
+          echo "$HEADERS"
+          echo "$HEADERS" | grep -i '^content-security-policy:' >/dev/null || { echo "missing CSP header"; exit 1; }
+          echo "$HEADERS" | grep -i '^strict-transport-security:' >/dev/null || { echo "missing HSTS header"; exit 1; }
+          echo "Security headers present"
+
+      - name: Summary
+        if: always()
+        env:
+          URL: ${{ steps.deploy.outputs.url }}
+          SRC_TAG: ${{ steps.source.outputs.src_tag }}
+          PROD_TAG: ${{ steps.source.outputs.prod_tag }}
+          DIGEST: ${{ steps.source.outputs.digest }}
+          IMAGE: ${{ steps.source.outputs.full }}
+        run: |
+          {
+            echo "## Prod deployment"
+            echo ""
+            echo "- **URL**: $URL"
+            echo "- **Promoted from**: \`$SRC_TAG\`"
+            echo "- **New tag**: \`$PROD_TAG\`"
+            echo "- **Digest**: \`$DIGEST\`"
+            echo "- **Image**: \`$IMAGE\`"
+            echo "- **Service**: \`${{ vars.CLOUD_RUN_SERVICE }}\`"
+            echo "- **Region**: \`$GCP_REGION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
