@@ -143,7 +143,18 @@ Render templates with `{{var}}` substitution using the validated `OnboardConfig`
 
 Additionally, update `package.json` `"name"` field to `packageName`. Do this with a JSON-safe edit: read, parse, set `name`, write — do not text-replace.
 
-Do not run `pnpm install`. Do not run `git commit`. Do not run `gh repo create`. Do not run any `gcloud` command. Do not touch `.github/workflows/*`, `Dockerfile`, `scripts/`, or `.claude/rules/`.
+## Narrow workflow edits (image name only)
+
+The two GitHub Actions workflows ship with `IMAGE_NAME: site-template` as a sentinel. Substitute the literal line `IMAGE_NAME: site-template` with `IMAGE_NAME: {packageName}` in each file:
+
+| File                                   | Edit                                                                                 |
+| -------------------------------------- | ------------------------------------------------------------------------------------ |
+| `.github/workflows/deploy-preprod.yml` | Replace the single line `IMAGE_NAME: site-template` with `IMAGE_NAME: <packageName>` |
+| `.github/workflows/deploy-prod.yml`    | Same replacement                                                                     |
+
+This is the only change `/onboard` makes to anything under `.github/`. Do not touch any other line in either file. Do not change permissions, triggers, jobs, or steps. If the literal sentinel `IMAGE_NAME: site-template` is missing (workflow already onboarded, or the file diverged), stop and tell the owner you cannot safely substitute.
+
+Do not run `pnpm install`. Do not run `git commit`. Do not run `gh repo create`. Do not run any `gcloud` command. Do not touch `Dockerfile`, `scripts/`, `.claude/rules/`, `next.config.ts`, or any file under `.github/` other than the two `IMAGE_NAME` lines above.
 
 ## After writing
 

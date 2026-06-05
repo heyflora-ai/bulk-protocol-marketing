@@ -30,6 +30,10 @@ You MUST tell the user to contact their tech lead and stop work when the task in
 - Modifying `scripts/bootstrap-gcp.sh`
 - Anything destructive: `git push --force`, history rewrite, branch deletion, deleting a workflow, deleting environment variables
 
+## Pre-authorised exception: `/onboard`
+
+The `/onboard` skill is permitted to make exactly one narrow edit under `.github/`: substituting the literal line `IMAGE_NAME: site-template` with `IMAGE_NAME: <packageName>` in `deploy-preprod.yml` and `deploy-prod.yml`. Any other edit to any file under `.github/` is escalation, even from inside the skill.
+
 ## How to escalate
 
 Reply with one paragraph: what you were about to do, why it is beyond your scope, and the literal sentence "Please open `SUPPORT.md` and contact your tech lead."
