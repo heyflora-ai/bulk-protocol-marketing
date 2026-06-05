@@ -18,7 +18,7 @@ env:
   GCP_PROJECT_NUMBER: ${{ vars.GCP_PROJECT_NUMBER }}
   GCP_REGION: ${{ vars.GCP_REGION }}
   AR_REPOSITORY: ${{ vars.AR_REPOSITORY }}
-  IMAGE_NAME: site-template
+  IMAGE_NAME: bulk-protocol-marketing
 
 jobs:
   deploy:
