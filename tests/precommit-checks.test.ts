@@ -52,10 +52,7 @@ describe('precommit-checks', () => {
   });
 
   it('blocks a merge conflict marker', () => {
-    writeFileSync(
-      path.join(repo, 'b.md'),
-      '<<<<<<< HEAD\nhi\n=======\nbye\n>>>>>>> branch\n',
-    );
+    writeFileSync(path.join(repo, 'b.md'), '<<<<<<< HEAD\nhi\n=======\nbye\n>>>>>>> branch\n');
     execSync('git add b.md', { cwd: repo });
     const result = run(repo);
     expect(result.status).toBe(1);
@@ -64,7 +61,9 @@ describe('precommit-checks', () => {
   });
 
   it('blocks an AWS access key id', () => {
-    writeFileSync(path.join(repo, 'c.ts'), 'const k = "AKIAIOSFODNN7EXAMPLE";\n');
+    // Split literal so this source file does not itself contain a real AWS key pattern.
+    const fakeAwsKey = 'AKIA' + 'IOSFODNN7EXAMPLE';
+    writeFileSync(path.join(repo, 'c.ts'), `const k = "${fakeAwsKey}";\n`);
     execSync('git add c.ts', { cwd: repo });
     const result = run(repo);
     expect(result.status).toBe(1);
@@ -73,10 +72,11 @@ describe('precommit-checks', () => {
   });
 
   it('blocks high-entropy NEXT_PUBLIC values', () => {
-    writeFileSync(
-      path.join(repo, 'd.ts'),
-      'const x = "NEXT_PUBLIC_KEY = \\"abc123def456ghi789jkl012mno345pqr\\"";\n',
-    );
+    // File on disk needs literal:  NEXT_PUBLIC_KEY="<33-char value>"
+    // Split prefix so this source file does not itself trigger the regex.
+    const longValue = 'abc123def456ghi789jkl012mno345pqr';
+    const fileContent = 'const x = `' + 'NEXT_PUBLIC' + '_KEY="' + longValue + '"`;\n';
+    writeFileSync(path.join(repo, 'd.ts'), fileContent);
     execSync('git add d.ts', { cwd: repo });
     const result = run(repo);
     expect(result.status).toBe(1);
